@@ -25,7 +25,9 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
 import android.view.Gravity
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
@@ -202,7 +204,13 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html")
+        val isPico4 = BuildConfig.FLAVOR == "pico4"
+        val homeUrl = if (isPico4) {
+            "https://appassets.androidplatform.net/assets/www/index.html?pico=1"
+        } else {
+            "https://appassets.androidplatform.net/assets/www/index.html"
+        }
+        webView.loadUrl(homeUrl)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -266,11 +274,12 @@ class MainActivity : AppCompatActivity() {
             isPlayerOpen = true
             playerWebView.visibility = View.VISIBLE
             playerWebView.onResume()
-            val url = if (autoPick) {
-                "https://appassets.androidplatform.net/assets/www/player/index.html?autopick=1"
-            } else {
-                "https://appassets.androidplatform.net/assets/www/player/index.html"
-            }
+            val isPico4 = BuildConfig.FLAVOR == "pico4"
+            val base = "https://appassets.androidplatform.net/assets/www/player/index.html"
+            val params = mutableListOf<String>()
+            if (autoPick) params.add("autopick=1")
+            if (isPico4) params.add("pico=1")
+            val url = if (params.isEmpty()) base else "$base?${params.joinToString("&")}"
             playerWebView.loadUrl(url)
         }
     }
@@ -366,10 +375,15 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.BLACK)
         }
 
+        val isPico4 = BuildConfig.FLAVOR == "pico4"
+        if (isPico4) {
+            mirrorImageView.visibility = View.GONE
+        }
+
         splitRow.addView(
             browserWebView,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                setMargins(0, 0, 2, 0)
+                setMargins(0, 0, if (isPico4) 0 else 2, 0)
             }
         )
         splitRow.addView(
@@ -418,8 +432,10 @@ class MainActivity : AppCompatActivity() {
             browserOverlay.visibility = View.VISIBLE
             browserWebView.onResume()
             browserWebView.loadUrl(url)
-            uiHandler.removeCallbacks(mirrorRunnable)
-            uiHandler.postDelayed(mirrorRunnable, 120)
+            if (BuildConfig.FLAVOR != "pico4") {
+                uiHandler.removeCallbacks(mirrorRunnable)
+                uiHandler.postDelayed(mirrorRunnable, 120)
+            }
         }
     }
 
@@ -484,6 +500,53 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         videoServer.stop()
+    }
+
+    private var lastStickNavTime = 0L
+
+    override fun onGenericMotionEvent(event: MotionEvent?): Boolean {
+        if (event != null &&
+            (event.source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK ||
+                event.source and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD) &&
+            event.action == MotionEvent.ACTION_MOVE
+        ) {
+            val now = System.currentTimeMillis()
+            if (now - lastStickNavTime < 220) return super.onGenericMotionEvent(event)
+
+            val ax = event.getAxisValue(MotionEvent.AXIS_X)
+            val ay = event.getAxisValue(MotionEvent.AXIS_Y)
+            val hx = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+            val hy = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+
+            val x = if (kotlin.math.abs(hx) > kotlin.math.abs(ax)) hx else ax
+            val y = if (kotlin.math.abs(hy) > kotlin.math.abs(ay)) hy else ay
+
+            if (isBrowserOpen) {
+                if (y < -0.5f) {
+                    browserWebView.scrollBy(0, -140)
+                    lastStickNavTime = now
+                    return true
+                } else if (y > 0.5f) {
+                    browserWebView.scrollBy(0, 140)
+                    lastStickNavTime = now
+                    return true
+                }
+            } else if (!isPlayerOpen) {
+                val dir = when {
+                    x < -0.55f -> "LEFT"
+                    x > 0.55f -> "RIGHT"
+                    y < -0.55f -> "UP"
+                    y > 0.55f -> "DOWN"
+                    else -> null
+                }
+                if (dir != null) {
+                    lastStickNavTime = now
+                    webView.evaluateJavascript("window.onRemoteKey && window.onRemoteKey('$dir');", null)
+                    return true
+                }
+            }
+        }
+        return super.onGenericMotionEvent(event)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {

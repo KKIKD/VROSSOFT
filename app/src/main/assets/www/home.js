@@ -1,7 +1,12 @@
 import { VRHomeBackground } from './vr-bg.js';
 
-const SETTINGS_KEY = 'vr_home_os_settings_v1';
+const IS_PICO4 = new URLSearchParams(location.search).get('pico') === '1';
+const SETTINGS_KEY = IS_PICO4 ? 'vr_home_os_pico4_settings_v1' : 'vr_home_os_settings_v1';
 const PINS_KEY = 'vr_home_os_pins_v1';
+
+if (IS_PICO4) {
+  document.body.classList.add('pico-mode');
+}
 
 const bgCanvas = document.getElementById('bgCanvas');
 const boardLeft = document.getElementById('boardLeft');
@@ -19,7 +24,7 @@ const toastEl = document.getElementById('toast');
 const bg = new VRHomeBackground(bgCanvas);
 
 let settings = {
-  vrMode: true,
+  vrMode: !IS_PICO4,
   theme: 'cyber',
   ipdPx: 0,
   scale: 1.0
@@ -166,7 +171,7 @@ function renderBoards() {
   const html = `
     <div class="status-bar">
       <div class="status-left">
-        <span class="os-badge">VR OS</span>
+        <span class="os-badge">${IS_PICO4 ? 'PICO 4 VR OS' : 'VR OS'}</span>
         <span>${st.time}</span>
         <span>${batText}</span>
       </div>

@@ -1,11 +1,12 @@
 import { VREngine, VRVideoExporter } from './vr-engine.js';
 
 const IS_LITE = new URLSearchParams(location.search).get('lite') === '1';
-const STORAGE_KEY = IS_LITE ? 'vr_vision_lite_settings_v1' : 'vr_vision_settings_v1';
+const IS_PICO4 = new URLSearchParams(location.search).get('pico') === '1';
+const STORAGE_KEY = IS_PICO4 ? 'vr_vision_pico4_settings_v1' : (IS_LITE ? 'vr_vision_lite_settings_v1' : 'vr_vision_settings_v1');
 const RESUME_KEY = 'vr_vision_resume_v1';
 
 const DEFAULT_SETTINGS = {
-  vrMode: true,
+  vrMode: !IS_PICO4,
   projection: 'theater',
   sourceFormat: '2d',
   screenSize: 1.0,

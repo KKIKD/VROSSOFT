@@ -11,8 +11,26 @@ android {
         applicationId = "com.vrvision.homeos"
         minSdk = 24
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.3.0"
+    }
+
+    flavorDimensions += "device"
+    productFlavors {
+        create("mobile") {
+            dimension = "device"
+            applicationId = "com.vrvision.homeos"
+            resValue("string", "app_name", "VR Home OS")
+        }
+        create("pico4") {
+            dimension = "device"
+            applicationId = "com.vrvision.homeos.pico4"
+            resValue("string", "app_name", "VR Home OS (PICO 4)")
+        }
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     signingConfigs {
