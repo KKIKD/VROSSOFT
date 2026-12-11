@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0ea5e9" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>VR Vision - 普通の動画をVR化するプレイヤー</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" href="./icon-192.png" />
+  <link rel="apple-touch-icon" href="./icon-512.png" />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body class="vr-active">
+  <video id="videoEl" playsinline crossorigin="anonymous" preload="auto"></video>
+  <canvas id="vrCanvas"></canvas>
+  <div class="vr-divider" aria-hidden="true"></div>
+
+  <!-- HUD -->
+  <div id="hud" class="hud">
+    <div class="top-bar">
+      <div class="brand">
+        <span class="brand-badge">VR</span>
+        <span id="fileName" class="file-name">動画未選択</span>
+      </div>
+      <div class="top-actions">
+        <button id="btnReturnHome" class="btn" title="VRホームへ戻る">🏠 ホーム</button>
+        <button id="btnOpenModal" class="btn" title="動画を開く">📂 開く</button>
+        <button id="btnOpenExport" class="btn" title="VR動画ファイルを作成・保存">💾 VR作成</button>
+        <button id="btnVrMode" class="btn active" title="2眼VR / 1眼切替">🥽 2眼VR</button>
+        <button id="btnGaze" class="btn" title="視線操作モード">👁 視線</button>
+        <button id="btnGyro" class="btn active" title="ジャイロセンサー">🧭 ジャイロ</button>
+        <button id="btnRecenter" class="btn" title="正面リセット">🎯 正面</button>
+        <button id="btnFullscreen" class="btn" title="全画面・横向き">⛶ 全画面</button>
+        <button id="btnSettings" class="btn btn-icon" title="VR設定">⚙️</button>
+      </div>
+    </div>
+
+    <div class="bottom-bar">
+      <div class="seek-row">
+        <span id="timeCurrent" class="time-label">0:00</span>
+        <input id="seekBar" type="range" min="0" max="1000" value="0" />
+        <span id="timeTotal" class="time-label">0:00</span>
+      </div>
+      <div class="controls-row">
+        <div class="controls-group">
+          <button id="btnRewind" class="btn">-10秒</button>
+          <button id="btnPlayPause" class="btn primary">▶ 再生</button>
+          <button id="btnForward" class="btn">+10秒</button>
+        </div>
+        <div class="controls-group">
+          <button id="btnAB" class="btn" title="A-B区間リピート">🔁 AB</button>
+          <button id="btnSpeed" class="btn">1.0x</button>
+          <button id="btnLoop" class="btn">🔁 ループ</button>
+          <button id="btnMute" class="btn">🔊</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Source Selection Overlay -->
+  <div id="sourceOverlay" class="overlay">
+    <div class="card">
+      <h1>🥽 VR Vision <span class="brand-badge">Android対応</span></h1>
+      <p>
+        普通の2D動画をリアルタイムでVR化（仮想シアター・疑似3D立体視・180°ドーム・2眼ゴーグル表示）して再生できるプレイヤーです。
+      </p>
+
+      <label id="filePickerLabel" class="file-btn-label">
+        <span>📱 スマホ内の動画ファイルを選ぶ</span>
+        <input id="fileInput" type="file" accept="video/*,.mkv,.m4v,.mov,.avi,.webm,.mp4" />
+      </label>
+
+      <button id="btnDemoVideo" class="btn" style="padding: 12px; font-size: 13px;">
+        🎬 テスト用デモ映像でVR体験を試す
+      </button>
+
+      <button id="btnOpenExportFromStart" class="btn" style="padding: 12px; font-size: 13px; border-color: var(--accent);">
+        💾 作成のみ：各VR機器用のVR動画ファイルを書き出す
+      </button>
+
+      <div class="url-row">
+        <input id="urlInput" type="url" placeholder="動画URL (mp4 / webm) を入力..." />
+        <button id="btnLoadUrl" class="btn primary">読込</button>
+      </div>
+
+      <button id="btnCloseOverlay" class="btn" style="align-self: flex-end; display: none;">
+        プレイヤーに戻る
+      </button>
+    </div>
+  </div>
+
+  <!-- VR Settings Drawer -->
+  <aside id="settingsDrawer" class="drawer" aria-label="VR設定">
+    <div class="drawer-header">
+      <h2>⚙️ VR化・プレイヤー設定</h2>
+      <button id="btnCloseSettings" class="btn btn-icon">✕</button>
+    </div>
+
+    <div class="setting-group">
+      <div class="setting-label"><span>VR変換モード</span></div>
+      <div class="segmented" id="projGroup" style="grid-template-columns: repeat(2, 1fr);">
+        <button class="btn active" data-proj="theater">シアター</button>
+        <button class="btn" data-proj="dome180">180°ドーム</button>
+        <button class="btn" data-proj="sphere360">360°全天球</button>
+        <button class="btn" data-proj="fisheye">180°魚眼</button>
+      </div>
+    </div>
+
+    <div class="setting-group">
+      <div class="setting-label"><span>背景テーマ</span></div>
+      <div class="segmented" id="bgThemeGroup">
+        <button class="btn active" data-bg="grid">グリッド</button>
+        <button class="btn" data-bg="black">漆黒</button>
+        <button class="btn" data-bg="stars">星空</button>
+      </div>
+    </div>
+
+    <div class="setting-group">
+      <div class="setting-label"><span>元動画の形式</span></div>
+      <div class="segmented" id="srcGroup">
+        <button class="btn active" data-src="2d">通常 2D</button>
+        <button class="btn" data-src="sbs">左右 SBS</button>
+        <button class="btn" data-src="tb">上下 TB</button>
+      </div>
+    </div>
+
+    <div class="setting-group">
+      <div class="setting-label"><span>2D→疑似3D 立体感</span><span id="valDepth3d">45%</span></div>
+      <input id="rngDepth3d" type="range" min="0" max="1" step="0.05" value="0.45" />
+    </div>
+
+    <div class="setting-group">
+      <div class="setting-label"><span>スクリーンサイズ</span><span id="valScreenSize">1.00x</span></div>
+      <input id="rngScreenSize" type="range" min="0.5" max="2.0" step="0.05" value="1.0" />
+    </div>
+
+    <div class="setting-group">
+      <div class="setting-label"><span>画面の湾曲率</span><span id="valCurvature">45%</span></div>
+      <input id="rngCurvature" type="range" min="0" max="1" step="0.05" value="0.45" />
+    </div>
+
+    <div class="setting-group">
+      <div class="setting-label"><span>視聴距離</span><span id="valScreenDist">2.4m</span></div>
+      <input id="rngScreenDist" type="range" min="1.2" max="5.0" step="0.1" value="2.4" />
+    </div>
+
+    <div class="setting-group">
+      <div class="setting-label"><span>レンズ歪み補正 (ゴーグル)</span><span id="valDistortion">0.22</span></div>
+      <input id="rngDistortion" type="range" min="0" max="0.45" step="0.02" value="0.22" />
+    </div>
+
+    <div class="setting-group">
+      <div class="setting-label"><span>IPD (左右レンズ間隔)</span><span id="valIpd">0.00</span></div>
+      <input id="rngIpd" type="range" min="-0.15" max="0.15" step="0.01" value="0.0" />
+    </div>
+
+    <div class="setting-group">
+      <div class="setting-label"><span>視野角 (FOV)</span><span id="valFov">78°</span></div>
+      <input id="rngFov" type="range" min="55" max="105" step="1" value="78" />
+    </div>
+
+    <div class="setting-group">
+      <div class="setting-label"><span>魚眼レンズ画角</span><span id="valFisheyeFov">180°</span></div>
+      <input id="rngFisheyeFov" type="range" min="160" max="220" step="5" value="180" />
+    </div>
+
+    <div class="setting-group">
+      <div class="setting-label"><span>左右視差微調整 (Convergence)</span><span id="valConvergence">0.000</span></div>
+      <input id="rngConvergence" type="range" min="-0.05" max="0.05" step="0.002" value="0.0" />
+    </div>
+
+    <div class="setting-group">
+      <div class="setting-label"><span>左右縦ズレ補正</span><span id="valVertical">0.000</span></div>
+      <input id="rngVertical" type="range" min="-0.05" max="0.05" step="0.002" value="0.0" />
+    </div>
+
+    <div class="setting-group">
+      <div class="setting-label"><span>明るさ</span><span id="valBrightness">100%</span></div>
+      <input id="rngBrightness" type="range" min="0.5" max="1.6" step="0.05" value="1.0" />
+    </div>
+
+    <div class="setting-group">
+      <div class="setting-label"><span>コントラスト</span><span id="valContrast">100%</span></div>
+      <input id="rngContrast" type="range" min="0.5" max="1.6" step="0.05" value="1.0" />
+    </div>
+
+    <div class="setting-group">
+      <div class="setting-label"><span>彩度</span><span id="valSaturation">100%</span></div>
+      <input id="rngSaturation" type="range" min="0.0" max="1.8" step="0.05" value="1.0" />
+    </div>
+
+    <div class="setting-group">
+      <div class="setting-label"><span>外部字幕 (.srt / .vtt)</span><span id="subStatus">未読込</span></div>
+      <label class="btn" style="cursor:pointer;">
+        💬 字幕ファイルを読み込む
+        <input id="subInput" type="file" accept=".srt,.vtt,.txt" style="display:none;" />
+      </label>
+    </div>
+
+    <button id="btnResetSettings" class="btn" style="margin-top: 6px;">設定を初期値に戻す</button>
+  </aside>
+
+  <div id="toast" class="toast"></div>
+
+  <!-- Dual-Eye VR Subtitles -->
+  <div id="vrSubtitles" class="vr-subtitles hidden">
+    <div class="sub-eye sub-left"><span class="sub-text"></span></div>
+    <div class="sub-eye sub-right"><span class="sub-text"></span></div>
+  </div>
+
+  <!-- Dual-Eye Gaze Control Overlay -->
+  <div id="vrGazeLayer" class="vr-gaze-layer hidden" aria-hidden="true">
+    <div class="gaze-reticle gaze-reticle-left"><div class="reticle-ring"></div></div>
+    <div class="gaze-reticle gaze-reticle-right"><div class="reticle-ring"></div></div>
+    <div class="gaze-panel gaze-panel-left"></div>
+    <div class="gaze-panel gaze-panel-right"></div>
+  </div>
+
+  <!-- VR Export Modal -->
+  <div id="exportModal" class="overlay hidden">
+    <div class="card">
+      <div class="drawer-header">
+        <h2>💾 VR動画ファイル作成・保存</h2>
+        <button id="btnCloseExport" class="btn btn-icon">✕</button>
+      </div>
+      <p>
+        レンズ歪みのない標準VR形式に変換してファイル保存します。保存後はプレイヤーを停止し、Meta Quest / PICO / スマホVRプレイヤー等へ転送して再生できます。
+      </p>
+
+      <div class="setting-group">
+        <div class="setting-label"><span>書き出しVR形式</span></div>
+        <div class="segmented" id="exportModeGroup">
+          <button class="btn active" data-emode="sbs_3d">汎用 SBS 3D</button>
+          <button class="btn" data-emode="vr180_sbs">VR180 SBS</button>
+          <button class="btn" data-emode="theater_sbs">シアターSBS</button>
+        </div>
+      </div>
+
+      <div class="setting-group">
+        <div class="setting-label"><span>解像度</span></div>
+        <div class="segmented" id="exportResGroup">
+          <button class="btn active" data-res="1920x1080">1920×1080</button>
+          <button class="btn" data-res="2560x1080">2560×1080</button>
+          <button class="btn" data-res="3840x1080">3840×1080</button>
+        </div>
+      </div>
+
+      <div id="exportProgressBox" class="export-progress hidden">
+        <div class="setting-label">
+          <span id="exportStatusText">変換中...</span>
+          <span id="exportPercentText">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="exportProgressBar" class="progress-fill"></div>
+        </div>
+      </div>
+
+      <div id="exportResultBox" class="export-result hidden">
+        <a id="exportDownloadLink" class="file-btn-label" download="vr_video_SBS.webm">
+          ⬇ VR動画を保存する
+        </a>
+        <p id="exportFileInfo" style="text-align:center; margin-top:6px;"></p>
+      </div>
+
+      <div class="controls-row" style="margin-top:4px;">
+        <button id="btnStartExport" class="btn primary" style="flex:1; padding:11px;">
+          ▶ VR動画の作成を開始
+        </button>
+        <button id="btnStopExport" class="btn" style="flex:1; padding:11px; display:none; border-color:var(--danger); color:var(--danger);">
+          ⏹ ここで停止して保存
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

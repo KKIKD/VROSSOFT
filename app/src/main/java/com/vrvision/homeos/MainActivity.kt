@@ -1,7 +1,9 @@
 package com.vrvision.homeos
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.AlertDialog
+import android.content.ContentValues
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
@@ -11,11 +13,15 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
 import android.view.Gravity
@@ -26,6 +32,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -39,6 +46,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -46,10 +54,20 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStreamReader
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
@@ -58,16 +76,64 @@ class MainActivity : AppCompatActivity() {
     private lateinit var browserOverlay: LinearLayout
     private lateinit var browserWebView: WebView
     private lateinit var mirrorImageView: ImageView
+    private lateinit var playerWebView: WebView
+    private lateinit var videoServer: LocalVideoServer
+
     private var mirrorBitmap: Bitmap? = null
     private var isBrowserOpen = false
+    private var isPlayerOpen = false
     private val uiHandler = Handler(Looper.getMainLooper())
     private var cachedAppsJson: String? = null
+
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var nativePickMode = false
+
+    private val filePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val uri: Uri? = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
+
+        if (nativePickMode) {
+            nativePickMode = false
+            if (uri != null) {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: Exception) {}
+
+                val name = queryDisplayName(uri) ?: "video.mp4"
+                videoServer.setCurrentUri(uri, name)
+                val streamUrl = videoServer.getStreamUrl()
+                val jsonName = JSONObject.quote(name)
+                val jsonUrl = JSONObject.quote(streamUrl)
+                runOnUiThread {
+                    playerWebView.evaluateJavascript(
+                        "window.onNativeVideoPicked && window.onNativeVideoPicked($jsonUrl, $jsonName);",
+                        null
+                    )
+                }
+            }
+            return@registerForActivityResult
+        }
+
+        val uris: Array<Uri>? = if (uri != null) {
+            arrayOf(uri)
+        } else if (result.resultCode == Activity.RESULT_OK) {
+            WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+        } else {
+            null
+        }
+        filePathCallback?.onReceiveValue(uris)
+        filePathCallback = null
+    }
 
     private val mirrorRunnable = object : Runnable {
         override fun run() {
             if (!isBrowserOpen) return
             updateBrowserMirror()
-            uiHandler.postDelayed(this, 40) // ~25fps mirror for smooth low-overhead VR
+            uiHandler.postDelayed(this, 40)
         }
     }
 
@@ -78,10 +144,18 @@ class MainActivity : AppCompatActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideSystemUI()
 
+        videoServer = LocalVideoServer()
+        videoServer.start()
+
         rootLayout = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#05070d"))
         }
 
+        val assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+
+        // 1. VR Home OS WebView
         webView = WebView(this)
         rootLayout.addView(
             webView,
@@ -91,13 +165,6 @@ class MainActivity : AppCompatActivity() {
             )
         )
 
-        setupBrowserOverlay()
-        setContentView(rootLayout)
-
-        val assetLoader = WebViewAssetLoader.Builder()
-            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
-            .build()
-
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -105,9 +172,7 @@ class MainActivity : AppCompatActivity() {
             useWideViewPort = true
             loadWithOverviewMode = true
         }
-
         webView.addJavascriptInterface(HomeBridge(), "HomeBridge")
-
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
                 view: WebView,
@@ -117,21 +182,105 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // 2. Built-in 2-Eye VR Browser Overlay (DMM etc.)
+        setupBrowserOverlay()
+
+        // 3. Built-in VR Video Player WebView
+        setupPlayerWebView(assetLoader)
+
+        setContentView(rootLayout)
+
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (isBrowserOpen) {
-                    if (browserWebView.canGoBack()) {
-                        browserWebView.goBack()
-                    } else {
-                        closeVrBrowser()
+                when {
+                    isPlayerOpen -> closeVrPlayer()
+                    isBrowserOpen -> {
+                        if (browserWebView.canGoBack()) browserWebView.goBack() else closeVrBrowser()
                     }
-                } else {
-                    webView.evaluateJavascript("window.onRemoteKey && window.onRemoteKey('BACK');", null)
+                    else -> webView.evaluateJavascript("window.onRemoteKey && window.onRemoteKey('BACK');", null)
                 }
             }
         })
 
         webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html")
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupPlayerWebView(assetLoader: WebViewAssetLoader) {
+        playerWebView = WebView(this).apply {
+            visibility = View.GONE
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                mediaPlaybackRequiresUserGesture = false
+                allowFileAccess = true
+                allowContentAccess = true
+                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                useWideViewPort = true
+                loadWithOverviewMode = true
+            }
+            addJavascriptInterface(PlayerBridge(), "AndroidBridge")
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView,
+                    request: WebResourceRequest
+                ): WebResourceResponse? {
+                    return assetLoader.shouldInterceptRequest(request.url)
+                }
+            }
+            webChromeClient = object : WebChromeClient() {
+                override fun onShowFileChooser(
+                    webView: WebView,
+                    filePathCallback: ValueCallback<Array<Uri>>,
+                    fileChooserParams: FileChooserParams
+                ): Boolean {
+                    this@MainActivity.filePathCallback?.onReceiveValue(null)
+                    this@MainActivity.filePathCallback = filePathCallback
+                    nativePickMode = false
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                    }
+                    return try {
+                        filePickerLauncher.launch(Intent.createChooser(intent, "ファイルを選択"))
+                        true
+                    } catch (_: Exception) {
+                        this@MainActivity.filePathCallback = null
+                        false
+                    }
+                }
+            }
+        }
+        rootLayout.addView(
+            playerWebView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+    }
+
+    private fun openVrPlayer(autoPick: Boolean) {
+        runOnUiThread {
+            isPlayerOpen = true
+            playerWebView.visibility = View.VISIBLE
+            playerWebView.onResume()
+            val url = if (autoPick) {
+                "https://appassets.androidplatform.net/assets/www/player/index.html?autopick=1"
+            } else {
+                "https://appassets.androidplatform.net/assets/www/player/index.html"
+            }
+            playerWebView.loadUrl(url)
+        }
+    }
+
+    private fun closeVrPlayer() {
+        runOnUiThread {
+            isPlayerOpen = false
+            playerWebView.loadUrl("about:blank")
+            playerWebView.onPause()
+            playerWebView.visibility = View.GONE
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -142,7 +291,6 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
         }
 
-        // Top VR control bar
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.parseColor("#0f172a"))
@@ -158,11 +306,10 @@ class MainActivity : AppCompatActivity() {
                 setBackgroundColor(Color.parseColor("#1e293b"))
                 setPadding(18, 4, 18, 4)
                 setOnClickListener { onClick() }
-                val lp = LinearLayout.LayoutParams(
+                layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { setMargins(0, 0, 10, 0) }
-                layoutParams = lp
             }
         }
 
@@ -183,7 +330,6 @@ class MainActivity : AppCompatActivity() {
             )
         )
 
-        // Split 2-Eye Container
         val splitRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.BLACK)
@@ -211,15 +357,18 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.BLACK)
         }
 
-        val leftLp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-            setMargins(0, 0, 2, 0)
-        }
-        val rightLp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-            setMargins(2, 0, 0, 0)
-        }
-
-        splitRow.addView(browserWebView, leftLp)
-        splitRow.addView(mirrorImageView, rightLp)
+        splitRow.addView(
+            browserWebView,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                setMargins(0, 0, 2, 0)
+            }
+        )
+        splitRow.addView(
+            mirrorImageView,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                setMargins(2, 0, 0, 0)
+            }
+        )
 
         browserOverlay.addView(
             splitRow,
@@ -308,15 +457,32 @@ class MainActivity : AppCompatActivity() {
             browserWebView.onResume()
             uiHandler.post(mirrorRunnable)
         }
+        if (isPlayerOpen) {
+            playerWebView.onResume()
+        }
     }
 
     override fun onPause() {
         super.onPause()
         uiHandler.removeCallbacks(mirrorRunnable)
         if (isBrowserOpen) browserWebView.onPause()
+        if (isPlayerOpen) playerWebView.onPause()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        videoServer.stop()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (isPlayerOpen) {
+            if (keyCode == KeyEvent.KEYCODE_BUTTON_B || keyCode == KeyEvent.KEYCODE_HOME) {
+                closeVrPlayer()
+                return true
+            }
+            return super.onKeyDown(keyCode, event)
+        }
+
         if (isBrowserOpen) {
             when (keyCode) {
                 KeyEvent.KEYCODE_DPAD_UP -> {
@@ -366,6 +532,17 @@ class MainActivity : AppCompatActivity() {
         return super.onKeyDown(keyCode, event)
     }
 
+    private fun queryDisplayName(uri: Uri): String? {
+        return try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun hideSystemUI() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).let { controller ->
@@ -392,7 +569,95 @@ class MainActivity : AppCompatActivity() {
         return "data:image/png;base64,$b64"
     }
 
+    inner class PlayerBridge {
+        private var currentStream: OutputStream? = null
+        private var currentFileName: String = ""
+
+        @JavascriptInterface
+        fun returnToHome() {
+            closeVrPlayer()
+        }
+
+        @JavascriptInterface
+        fun pickVideoNative() {
+            runOnUiThread {
+                nativePickMode = true
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                }
+                try {
+                    filePickerLauncher.launch(Intent.createChooser(intent, "再生する動画ファイルを選択"))
+                } catch (_: Exception) {
+                    nativePickMode = false
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun startFile(fileName: String, mimeType: String): Boolean {
+            return try {
+                currentFileName = fileName
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                        put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/VRVision")
+                    }
+                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: return false
+                    currentStream = contentResolver.openOutputStream(uri)
+                } else {
+                    val dir = File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                        "VRVision"
+                    )
+                    if (!dir.exists()) dir.mkdirs()
+                    currentStream = FileOutputStream(File(dir, fileName))
+                }
+                currentStream != null
+            } catch (_: Exception) {
+                currentStream = null
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun appendChunk(base64Chunk: String): Boolean {
+            return try {
+                val bytes = Base64.decode(base64Chunk, Base64.DEFAULT)
+                currentStream?.write(bytes)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun finishFile() {
+            try {
+                currentStream?.flush()
+                currentStream?.close()
+            } catch (_: Exception) {
+            } finally {
+                currentStream = null
+            }
+            runOnUiThread {
+                Toast.makeText(
+                    this@MainActivity,
+                    "ダウンロード/VRVision に保存しました: $currentFileName",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
     inner class HomeBridge {
+        @JavascriptInterface
+        fun openVrPlayer(autoPick: Boolean) {
+            this@MainActivity.openVrPlayer(autoPick)
+        }
+
         @JavascriptInterface
         fun openVrBrowser(url: String) {
             this@MainActivity.openVrBrowser(url)
@@ -459,7 +724,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     false
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 false
             }
         }
@@ -501,6 +766,237 @@ class MainActivity : AppCompatActivity() {
                 put("charging", charging)
                 put("time", timeStr)
             }.toString()
+        }
+    }
+
+    inner class LocalVideoServer {
+        private var serverSocket: ServerSocket? = null
+        private val executor = Executors.newCachedThreadPool()
+
+        @Volatile
+        private var currentUri: Uri? = null
+
+        @Volatile
+        private var currentName: String = "video.mp4"
+
+        @Volatile
+        private var version: Long = 0
+
+        fun start() {
+            serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+            val server = serverSocket ?: return
+            executor.execute {
+                while (!server.isClosed) {
+                    try {
+                        val client = server.accept()
+                        executor.execute { handleClient(client) }
+                    } catch (_: Exception) {
+                        break
+                    }
+                }
+            }
+        }
+
+        fun stop() {
+            try {
+                serverSocket?.close()
+            } catch (_: Exception) {}
+            executor.shutdownNow()
+        }
+
+        fun setCurrentUri(uri: Uri, name: String) {
+            currentUri = uri
+            currentName = name
+            version++
+        }
+
+        fun getStreamUrl(): String {
+            val port = serverSocket?.localPort ?: 0
+            return "http://127.0.0.1:$port/video?v=$version"
+        }
+
+        private fun guessMime(name: String): String {
+            val lower = name.lowercase()
+            return when {
+                lower.endsWith(".mp4") || lower.endsWith(".m4v") -> "video/mp4"
+                lower.endsWith(".webm") -> "video/webm"
+                lower.endsWith(".mkv") -> "video/x-matroska"
+                lower.endsWith(".mov") -> "video/quicktime"
+                lower.endsWith(".avi") -> "video/x-msvideo"
+                else -> "video/mp4"
+            }
+        }
+
+        private fun handleClient(socket: Socket) {
+            try {
+                socket.use { s ->
+                    val reader = BufferedReader(InputStreamReader(s.getInputStream()))
+                    val requestLine = reader.readLine() ?: return
+                    val parts = requestLine.split(" ")
+                    val method = parts.getOrNull(0) ?: "GET"
+
+                    var rangeHeader: String? = null
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        if (line.startsWith("Range:", ignoreCase = true)) {
+                            rangeHeader = line.substringAfter(":").trim()
+                        }
+                    }
+
+                    val out = s.getOutputStream()
+                    if (method == "OPTIONS") {
+                        val resp = "HTTP/1.1 204 No Content\r\n" +
+                            "Access-Control-Allow-Origin: *\r\n" +
+                            "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n" +
+                            "Access-Control-Allow-Headers: Range\r\n" +
+                            "Access-Control-Max-Age: 86400\r\n\r\n"
+                        out.write(resp.toByteArray())
+                        out.flush()
+                        return
+                    }
+
+                    val uri = currentUri
+                    if (uri == null) {
+                        out.write("HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Origin: *\r\n\r\n".toByteArray())
+                        return
+                    }
+
+                    val mime = guessMime(currentName)
+                    val afd = try {
+                        contentResolver.openAssetFileDescriptor(uri, "r")
+                    } catch (_: Exception) {
+                        null
+                    }
+
+                    if (afd == null) {
+                        val input = contentResolver.openInputStream(uri) ?: run {
+                            out.write("HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Origin: *\r\n\r\n".toByteArray())
+                            return
+                        }
+                        input.use { stream ->
+                            val headers = "HTTP/1.1 200 OK\r\n" +
+                                "Access-Control-Allow-Origin: *\r\n" +
+                                "Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n" +
+                                "Content-Type: $mime\r\n" +
+                                "Connection: close\r\n\r\n"
+                            out.write(headers.toByteArray())
+                            if (method != "HEAD") {
+                                val buffer = ByteArray(65536)
+                                while (true) {
+                                    val read = stream.read(buffer)
+                                    if (read <= 0) break
+                                    out.write(buffer, 0, read)
+                                }
+                            }
+                            out.flush()
+                        }
+                        return
+                    }
+
+                    afd.use { descriptor ->
+                        val totalSize = descriptor.length.let { len ->
+                            if (len > 0) len else descriptor.parcelFileDescriptor.statSize
+                        }
+
+                        if (totalSize <= 0) {
+                            val fis = FileInputStream(descriptor.fileDescriptor)
+                            val headers = "HTTP/1.1 200 OK\r\n" +
+                                "Access-Control-Allow-Origin: *\r\n" +
+                                "Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n" +
+                                "Content-Type: $mime\r\n" +
+                                "Connection: close\r\n\r\n"
+                            out.write(headers.toByteArray())
+                            if (method != "HEAD") {
+                                val buffer = ByteArray(65536)
+                                while (true) {
+                                    val read = fis.read(buffer)
+                                    if (read <= 0) break
+                                    out.write(buffer, 0, read)
+                                }
+                            }
+                            out.flush()
+                            return
+                        }
+
+                        var start = 0L
+                        var end = totalSize - 1
+                        var isPartial = false
+
+                        if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+                            isPartial = true
+                            val spec = rangeHeader.removePrefix("bytes=").split(",")[0].trim().split("-")
+                            val startStr = spec.getOrNull(0)?.trim() ?: ""
+                            val endStr = spec.getOrNull(1)?.trim() ?: ""
+                            if (startStr.isEmpty() && endStr.isNotEmpty()) {
+                                val suffix = endStr.toLongOrNull() ?: 0L
+                                start = maxOf(0L, totalSize - suffix)
+                                end = totalSize - 1
+                            } else {
+                                start = startStr.toLongOrNull() ?: 0L
+                                val reqEnd = endStr.toLongOrNull()
+                                if (reqEnd != null && reqEnd < totalSize) {
+                                    end = reqEnd
+                                }
+                            }
+                        }
+
+                        if (start > end || start >= totalSize) {
+                            out.write(
+                                ("HTTP/1.1 416 Range Not Satisfiable\r\n" +
+                                    "Access-Control-Allow-Origin: *\r\n" +
+                                    "Content-Range: bytes */$totalSize\r\n\r\n").toByteArray()
+                            )
+                            return
+                        }
+
+                        val contentLength = end - start + 1
+                        val status = if (isPartial) "206 Partial Content" else "200 OK"
+                        val headers = StringBuilder()
+                            .append("HTTP/1.1 $status\r\n")
+                            .append("Access-Control-Allow-Origin: *\r\n")
+                            .append("Access-Control-Allow-Headers: Range\r\n")
+                            .append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n")
+                            .append("Accept-Ranges: bytes\r\n")
+                            .append("Content-Type: $mime\r\n")
+                            .append("Content-Length: $contentLength\r\n")
+                        if (isPartial) {
+                            headers.append("Content-Range: bytes $start-$end/$totalSize\r\n")
+                        }
+                        headers.append("Connection: close\r\n\r\n")
+                        out.write(headers.toString().toByteArray())
+
+                        if (method == "HEAD") {
+                            out.flush()
+                            return
+                        }
+
+                        val fis = FileInputStream(descriptor.fileDescriptor)
+                        val targetPos = maxOf(0L, descriptor.startOffset) + start
+                        try {
+                            fis.channel.position(targetPos)
+                        } catch (_: Exception) {
+                            var toSkip = targetPos
+                            while (toSkip > 0) {
+                                val skipped = fis.skip(toSkip)
+                                if (skipped <= 0) break
+                                toSkip -= skipped
+                            }
+                        }
+
+                        val buffer = ByteArray(65536)
+                        var remaining = contentLength
+                        while (remaining > 0) {
+                            val toRead = minOf(buffer.size.toLong(), remaining).toInt()
+                            val read = fis.read(buffer, 0, toRead)
+                            if (read <= 0) break
+                            out.write(buffer, 0, read)
+                            remaining -= read
+                        }
+                        out.flush()
+                    }
+                }
+            } catch (_: Throwable) {}
         }
     }
 }

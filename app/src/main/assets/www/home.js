@@ -71,26 +71,33 @@ function loadApps() {
     ];
   }
 
-  // Built-in VR Browser portals (keep user inside 2-eye VR view)
+  // Built-in VR portals (keep user inside 2-eye VR view)
   const builtins = [
+    { name: '動画再生 (VR)', packageName: '__vr_player__', icon: '' },
     { name: 'DMM (VR)', packageName: '__vr_dmm__', icon: '' },
     { name: 'VRブラウザ', packageName: '__vr_browser__', icon: '' }
   ];
   allApps = [...builtins, ...allApps];
 
-  // Auto-pin VR Vision & DMM if no pins yet
+  // Auto-pin VR Player & DMM if no pins yet
   if (pinnedPackages.length === 0) {
     const auto = allApps.filter((a) =>
+      a.packageName === '__vr_player__' ||
       a.packageName === '__vr_dmm__' ||
       a.packageName.includes('vrvision') ||
-      a.packageName.includes('youtube') ||
-      a.packageName.includes('chrome')
+      a.packageName.includes('youtube')
     ).slice(0, 4).map((a) => a.packageName);
     pinnedPackages = auto;
     localStorage.setItem(PINS_KEY, JSON.stringify(pinnedPackages));
-  } else if (!pinnedPackages.includes('__vr_dmm__') && pinnedPackages.length < 4) {
-    pinnedPackages.unshift('__vr_dmm__');
-    localStorage.setItem(PINS_KEY, JSON.stringify(pinnedPackages));
+  } else {
+    if (!pinnedPackages.includes('__vr_player__') && pinnedPackages.length < 4) {
+      pinnedPackages.unshift('__vr_player__');
+      localStorage.setItem(PINS_KEY, JSON.stringify(pinnedPackages));
+    }
+    if (!pinnedPackages.includes('__vr_dmm__') && pinnedPackages.length < 4) {
+      pinnedPackages.push('__vr_dmm__');
+      localStorage.setItem(PINS_KEY, JSON.stringify(pinnedPackages));
+    }
   }
 }
 
@@ -211,6 +218,12 @@ function renderBoards() {
 
 function launchPackage(pkg) {
   if (!pkg) return;
+  if (pkg === '__vr_player__') {
+    if (window.HomeBridge && typeof window.HomeBridge.openVrPlayer === 'function') {
+      window.HomeBridge.openVrPlayer(true);
+    }
+    return;
+  }
   if (pkg === '__vr_dmm__' || pkg === '__vr_browser__') {
     const url = pkg === '__vr_dmm__' ? 'https://www.dmm.co.jp/' : 'https://www.google.com/';
     if (window.HomeBridge && typeof window.HomeBridge.openVrBrowser === 'function') {
