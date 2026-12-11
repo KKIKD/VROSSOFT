@@ -80,8 +80,66 @@ body.vr-active .vr-divider {
 }
 
 .hud.hidden .top-bar,
-.hud.hidden .bottom-bar {
+.hud.hidden .bottom-bar,
+.hud.hidden .center-play-btn {
   pointer-events: none;
+}
+
+.center-play-layer {
+  position: relative;
+  flex: 1;
+  pointer-events: none;
+}
+
+.center-play-btn {
+  pointer-events: auto;
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  border: 2px solid rgba(56, 189, 248, 0.75);
+  background: rgba(15, 23, 42, 0.78);
+  backdrop-filter: blur(8px);
+  color: #fff;
+  font-size: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
+  transition: transform 0.12s, background 0.15s;
+}
+
+.center-play-btn:active {
+  transform: translate(-50%, -50%) scale(0.92);
+}
+
+.center-left {
+  left: 25%;
+}
+
+.center-right {
+  left: 75%;
+  display: none;
+}
+
+body:not(.vr-active) .center-left {
+  left: 50%;
+  width: 82px;
+  height: 82px;
+  font-size: 32px;
+}
+
+body.vr-active .center-right {
+  display: flex;
+}
+
+#btnPlayPause {
+  padding: 10px 22px;
+  font-size: 14px;
+  min-width: 112px;
 }
 
 .top-bar, .bottom-bar {

@@ -73,6 +73,8 @@ const timeCurrent = document.getElementById('timeCurrent');
 const timeTotal = document.getElementById('timeTotal');
 const btnRewind = document.getElementById('btnRewind');
 const btnPlayPause = document.getElementById('btnPlayPause');
+const btnCenterPlayLeft = document.getElementById('btnCenterPlayLeft');
+const btnCenterPlayRight = document.getElementById('btnCenterPlayRight');
 const btnForward = document.getElementById('btnForward');
 const btnSpeed = document.getElementById('btnSpeed');
 const btnAB = document.getElementById('btnAB');
@@ -438,10 +440,14 @@ function formatTime(sec) {
 }
 
 function updatePlayPauseBtn() {
-  btnPlayPause.textContent = videoEl.paused ? '▶ 再生' : '⏸ 一時停止';
+  const paused = videoEl.paused;
+  btnPlayPause.textContent = paused ? '▶ 再生' : '⏸ 一時停止';
+  const icon = paused ? '▶' : '⏸';
+  if (btnCenterPlayLeft) btnCenterPlayLeft.textContent = icon;
+  if (btnCenterPlayRight) btnCenterPlayRight.textContent = icon;
 }
 
-btnPlayPause.addEventListener('click', () => {
+function togglePlayPause() {
   if (videoEl.paused) {
     videoEl.play().catch(() => {});
     scheduleHudAutoHide();
@@ -449,7 +455,11 @@ btnPlayPause.addEventListener('click', () => {
     videoEl.pause();
   }
   updatePlayPauseBtn();
-});
+}
+
+btnPlayPause.addEventListener('click', togglePlayPause);
+if (btnCenterPlayLeft) btnCenterPlayLeft.addEventListener('click', togglePlayPause);
+if (btnCenterPlayRight) btnCenterPlayRight.addEventListener('click', togglePlayPause);
 
 btnRewind.addEventListener('click', () => {
   if (isFinite(videoEl.duration)) {
