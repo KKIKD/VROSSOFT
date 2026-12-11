@@ -1199,7 +1199,7 @@ function pollGamepad() {
 
 window.addEventListener('keydown', (e) => {
   if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
-  if (e.code === 'Space' || e.code === 'Enter') {
+  if (e.code === 'Space' || e.code === 'Enter' || e.code === 'NumpadEnter' || e.code === 'MediaPlayPause') {
     e.preventDefault();
     btnPlayPause.click();
   } else if (e.code === 'ArrowLeft') {

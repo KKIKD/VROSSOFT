@@ -262,6 +262,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun openVrPlayer(autoPick: Boolean) {
         runOnUiThread {
+            if (isBrowserOpen) closeVrBrowser()
             isPlayerOpen = true
             playerWebView.visibility = View.VISIBLE
             playerWebView.onResume()
@@ -348,7 +349,15 @@ class MainActivity : AppCompatActivity() {
             }
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-            webViewClient = WebViewClient()
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    val u = request?.url?.toString() ?: return false
+                    return !(u.startsWith("http://") || u.startsWith("https://"))
+                }
+            }
             webChromeClient = WebChromeClient()
         }
 
@@ -404,8 +413,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun openVrBrowser(url: String) {
         runOnUiThread {
+            if (isPlayerOpen) closeVrPlayer()
             isBrowserOpen = true
             browserOverlay.visibility = View.VISIBLE
+            browserWebView.onResume()
             browserWebView.loadUrl(url)
             uiHandler.removeCallbacks(mirrorRunnable)
             uiHandler.postDelayed(mirrorRunnable, 120)
@@ -437,6 +448,7 @@ class MainActivity : AppCompatActivity() {
                 PixelCopy.request(window, rect, bmp, { result ->
                     if (result == PixelCopy.SUCCESS && isBrowserOpen) {
                         mirrorImageView.setImageBitmap(bmp)
+                        mirrorImageView.invalidate()
                     }
                 }, uiHandler)
             } catch (_: Exception) {}

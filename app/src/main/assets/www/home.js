@@ -295,6 +295,15 @@ function togglePinFocused() {
     showToast(`クイック起動に追加: ${app.name}`);
   }
   localStorage.setItem(PINS_KEY, JSON.stringify(pinnedPackages));
+  const dockLen = getDockApps().length;
+  if (focusSection === 'dock') {
+    if (dockLen === 0) {
+      focusSection = 'grid';
+      focusIdx = 0;
+    } else {
+      focusIdx = Math.min(focusIdx, dockLen - 1);
+    }
+  }
   renderBoards();
 }
 
@@ -306,7 +315,16 @@ function toggleVrMode() {
 }
 
 // ---------- Remote & Gamepad Handling ----------
+let lastRemoteAction = '';
+let lastRemoteTime = 0;
 window.onRemoteKey = (action) => {
+  const now = performance.now();
+  if (action === lastRemoteAction && now - lastRemoteTime < 140) {
+    return;
+  }
+  lastRemoteAction = action;
+  lastRemoteTime = now;
+
   if (!settingsModal.classList.contains('hidden')) {
     if (action === 'BACK') settingsModal.classList.add('hidden');
     return;
