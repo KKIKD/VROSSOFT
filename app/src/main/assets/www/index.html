@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>VR Home OS</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body class="vr-active">
+  <canvas id="bgCanvas"></canvas>
+
+  <main class="vr-stage">
+    <section class="eye-view eye-left">
+      <div class="vr-board" id="boardLeft"></div>
+    </section>
+    <section class="eye-view eye-right">
+      <div class="vr-board" id="boardRight"></div>
+    </section>
+  </main>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>⚙️ VR Home OS 設定</h2>
+        <button id="btnCloseSettings" class="mini-btn">✕</button>
+      </div>
+
+      <div class="setting-row">
+        <label><span>背景テーマ</span></label>
+        <div class="btn-row" id="themeGroup">
+          <button class="mini-btn" data-theme="cyber" style="flex:1;">サイバー</button>
+          <button class="mini-btn" data-theme="stars" style="flex:1;">星空</button>
+          <button class="mini-btn" data-theme="black" style="flex:1;">漆黒</button>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <label><span>IPD (左右位置オフセット)</span><span id="valIpd">0px</span></label>
+        <input id="rngIpd" type="range" min="-40" max="40" step="2" value="0" />
+      </div>
+
+      <div class="setting-row">
+        <label><span>UIサイズ</span><span id="valScale">1.00x</span></label>
+        <input id="rngScale" type="range" min="0.7" max="1.15" step="0.05" value="1.0" />
+      </div>
+
+      <div class="btn-row">
+        <button id="btnSetDefaultHome" class="btn-primary">🏠 標準ホームアプリに設定</button>
+        <button id="btnSystemSettings" class="mini-btn" style="padding:9px 12px;">端末設定</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script type="module" src="./home.js"></script>
+</body>
+</html>
