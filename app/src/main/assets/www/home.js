@@ -27,7 +27,7 @@ let settings = {
   vrMode: !IS_PICO4,
   theme: 'cyber',
   ipdPx: 0,
-  scale: 1.0
+  scale: IS_PICO4 ? 1.0 : 0.65
 };
 
 try {
