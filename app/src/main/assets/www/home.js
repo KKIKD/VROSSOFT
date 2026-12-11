@@ -331,10 +331,12 @@ window.onRemoteKey = (action) => {
   lastRemoteTime = now;
 
   if (!settingsModal.classList.contains('hidden')) {
-    if (action === 'BACK') settingsModal.classList.add('hidden');
+    if (action === 'BACK' || action === 'SETTINGS') settingsModal.classList.add('hidden');
     return;
   }
-  if (action === 'LEFT' || action === 'RIGHT' || action === 'UP' || action === 'DOWN') {
+  if (action === 'SETTINGS') {
+    openSettings();
+  } else if (action === 'LEFT' || action === 'RIGHT' || action === 'UP' || action === 'DOWN') {
     moveFocus(action);
   } else if (action === 'OK') {
     const app = getFocusedApp();

@@ -1198,6 +1198,23 @@ function pollGamepad() {
   }
 }
 
+let lastPlayerRemoteAct = '';
+let lastPlayerRemoteTime = 0;
+window.onPlayerRemoteKey = (action) => {
+  const now = performance.now();
+  if (action === lastPlayerRemoteAct && now - lastPlayerRemoteTime < 120) return;
+  lastPlayerRemoteAct = action;
+  lastPlayerRemoteTime = now;
+
+  if (action === 'PLAY_PAUSE') btnPlayPause.click();
+  else if (action === 'RW') btnRewind.click();
+  else if (action === 'FW') btnForward.click();
+  else if (action === 'TOGGLE_HUD') toggleHud();
+  else if (action === 'AB') toggleABRepeat();
+  else if (action === 'TOGGLE_VR') btnVrMode.click();
+  else if (action === 'RECENTER') recenterView();
+};
+
 window.addEventListener('keydown', (e) => {
   if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
   if (e.code === 'Space' || e.code === 'Enter' || e.code === 'NumpadEnter' || e.code === 'MediaPlayPause') {

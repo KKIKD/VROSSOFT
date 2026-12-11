@@ -160,7 +160,11 @@ class MainActivity : AppCompatActivity() {
             .build()
 
         // 1. VR Home OS WebView
-        webView = WebView(this)
+        webView = WebView(this).apply {
+            isFocusable = true
+            isFocusableInTouchMode = true
+            requestFocus()
+        }
         rootLayout.addView(
             webView,
             FrameLayout.LayoutParams(
@@ -279,6 +283,9 @@ class MainActivity : AppCompatActivity() {
             if (isBrowserOpen) closeVrBrowser()
             isPlayerOpen = true
             playerWebView.visibility = View.VISIBLE
+            playerWebView.isFocusable = true
+            playerWebView.isFocusableInTouchMode = true
+            playerWebView.requestFocus()
             playerWebView.onResume()
             val isPico4 = BuildConfig.FLAVOR == "pico4"
             val base = "https://appassets.androidplatform.net/assets/www/player/index.html"
@@ -296,6 +303,7 @@ class MainActivity : AppCompatActivity() {
             playerWebView.loadUrl("about:blank")
             playerWebView.onPause()
             playerWebView.visibility = View.GONE
+            webView.requestFocus()
         }
     }
 
@@ -668,107 +676,151 @@ class MainActivity : AppCompatActivity() {
 
     private var lastStickNavTime = 0L
 
-    override fun onGenericMotionEvent(event: MotionEvent?): Boolean {
+    override fun dispatchGenericMotionEvent(event: MotionEvent?): Boolean {
         if (event != null &&
             (event.source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK ||
                 event.source and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD) &&
             event.action == MotionEvent.ACTION_MOVE
         ) {
             val now = System.currentTimeMillis()
-            if (now - lastStickNavTime < 220) return super.onGenericMotionEvent(event)
+            if (now - lastStickNavTime >= 210) {
+                val ax = event.getAxisValue(MotionEvent.AXIS_X)
+                val ay = event.getAxisValue(MotionEvent.AXIS_Y)
+                val zx = event.getAxisValue(MotionEvent.AXIS_Z)
+                val zy = event.getAxisValue(MotionEvent.AXIS_RZ)
+                val hx = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+                val hy = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
 
-            val ax = event.getAxisValue(MotionEvent.AXIS_X)
-            val ay = event.getAxisValue(MotionEvent.AXIS_Y)
-            val hx = event.getAxisValue(MotionEvent.AXIS_HAT_X)
-            val hy = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+                val x = listOf(ax, zx, hx).maxByOrNull { kotlin.math.abs(it) } ?: 0f
+                val y = listOf(ay, zy, hy).maxByOrNull { kotlin.math.abs(it) } ?: 0f
 
-            val x = if (kotlin.math.abs(hx) > kotlin.math.abs(ax)) hx else ax
-            val y = if (kotlin.math.abs(hy) > kotlin.math.abs(ay)) hy else ay
-
-            if (isBrowserOpen) {
-                if (y < -0.5f) {
-                    browserWebView.scrollBy(0, -140)
-                    lastStickNavTime = now
-                    return true
-                } else if (y > 0.5f) {
-                    browserWebView.scrollBy(0, 140)
-                    lastStickNavTime = now
-                    return true
-                }
-            } else if (!isPlayerOpen) {
-                val dir = when {
-                    x < -0.55f -> "LEFT"
-                    x > 0.55f -> "RIGHT"
-                    y < -0.55f -> "UP"
-                    y > 0.55f -> "DOWN"
-                    else -> null
-                }
-                if (dir != null) {
-                    lastStickNavTime = now
-                    webView.evaluateJavascript("window.onRemoteKey && window.onRemoteKey('$dir');", null)
-                    return true
+                if (isBrowserOpen) {
+                    if (y < -0.5f) {
+                        browserWebView.scrollBy(0, -160)
+                        lastStickNavTime = now
+                        return true
+                    } else if (y > 0.5f) {
+                        browserWebView.scrollBy(0, 160)
+                        lastStickNavTime = now
+                        return true
+                    }
+                } else if (isPlayerOpen) {
+                    val act = when {
+                        x < -0.6f -> "RW"
+                        x > 0.6f -> "FW"
+                        y < -0.6f || y > 0.6f -> "TOGGLE_HUD"
+                        else -> null
+                    }
+                    if (act != null) {
+                        lastStickNavTime = now
+                        playerWebView.evaluateJavascript("window.onPlayerRemoteKey && window.onPlayerRemoteKey('$act');", null)
+                        return true
+                    }
+                } else {
+                    val dir = when {
+                        x < -0.55f -> "LEFT"
+                        x > 0.55f -> "RIGHT"
+                        y < -0.55f -> "UP"
+                        y > 0.55f -> "DOWN"
+                        else -> null
+                    }
+                    if (dir != null) {
+                        lastStickNavTime = now
+                        webView.evaluateJavascript("window.onRemoteKey && window.onRemoteKey('$dir');", null)
+                        return true
+                    }
                 }
             }
         }
-        return super.onGenericMotionEvent(event)
+        return super.dispatchGenericMotionEvent(event)
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (isPlayerOpen) {
-            if (keyCode == KeyEvent.KEYCODE_BUTTON_B || keyCode == KeyEvent.KEYCODE_HOME) {
-                closeVrPlayer()
-                return true
+    override fun dispatchKeyEvent(event: KeyEvent?): Boolean {
+        if (event != null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            val keyCode = event.keyCode
+
+            if (isPlayerOpen) {
+                val pAction = when (keyCode) {
+                    KeyEvent.KEYCODE_BUTTON_A,
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_NUMPAD_ENTER,
+                    KeyEvent.KEYCODE_SPACE,
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> "PLAY_PAUSE"
+                    KeyEvent.KEYCODE_DPAD_LEFT,
+                    KeyEvent.KEYCODE_BUTTON_L1 -> "RW"
+                    KeyEvent.KEYCODE_DPAD_RIGHT,
+                    KeyEvent.KEYCODE_BUTTON_R1 -> "FW"
+                    KeyEvent.KEYCODE_DPAD_UP,
+                    KeyEvent.KEYCODE_DPAD_DOWN -> "TOGGLE_HUD"
+                    KeyEvent.KEYCODE_BUTTON_X -> "AB"
+                    KeyEvent.KEYCODE_BUTTON_Y -> "TOGGLE_VR"
+                    KeyEvent.KEYCODE_BUTTON_THUMBL,
+                    KeyEvent.KEYCODE_BUTTON_THUMBR -> "RECENTER"
+                    KeyEvent.KEYCODE_BUTTON_B,
+                    KeyEvent.KEYCODE_BACK -> {
+                        closeVrPlayer()
+                        return true
+                    }
+                    else -> null
+                }
+                if (pAction != null) {
+                    playerWebView.evaluateJavascript("window.onPlayerRemoteKey && window.onPlayerRemoteKey('$pAction');", null)
+                    return true
+                }
+            } else if (isBrowserOpen) {
+                when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        browserWebView.scrollBy(0, -180)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        browserWebView.scrollBy(0, 180)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_BUTTON_B -> {
+                        if (browserWebView.canGoBack()) browserWebView.goBack() else closeVrBrowser()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_BUTTON_START,
+                    KeyEvent.KEYCODE_MENU -> {
+                        closeVrBrowser()
+                        return true
+                    }
+                }
+            } else {
+                val action = when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> "LEFT"
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> "RIGHT"
+                    KeyEvent.KEYCODE_DPAD_UP -> "UP"
+                    KeyEvent.KEYCODE_DPAD_DOWN -> "DOWN"
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_NUMPAD_ENTER,
+                    KeyEvent.KEYCODE_BUTTON_A,
+                    KeyEvent.KEYCODE_BUTTON_SELECT -> "OK"
+                    KeyEvent.KEYCODE_BUTTON_B,
+                    KeyEvent.KEYCODE_BUTTON_THUMBL,
+                    KeyEvent.KEYCODE_BUTTON_THUMBR,
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                    KeyEvent.KEYCODE_HEADSETHOOK -> "RECENTER"
+                    KeyEvent.KEYCODE_BUTTON_L1,
+                    KeyEvent.KEYCODE_PAGE_UP -> "PAGE_PREV"
+                    KeyEvent.KEYCODE_BUTTON_R1,
+                    KeyEvent.KEYCODE_PAGE_DOWN -> "PAGE_NEXT"
+                    KeyEvent.KEYCODE_BUTTON_Y -> "TOGGLE_VR"
+                    KeyEvent.KEYCODE_BUTTON_X -> "TOGGLE_PIN"
+                    KeyEvent.KEYCODE_MENU,
+                    KeyEvent.KEYCODE_BUTTON_START -> "SETTINGS"
+                    else -> null
+                }
+                if (action != null) {
+                    webView.evaluateJavascript("window.onRemoteKey && window.onRemoteKey('$action');", null)
+                    return true
+                }
             }
-            return super.onKeyDown(keyCode, event)
         }
-
-        if (isBrowserOpen) {
-            when (keyCode) {
-                KeyEvent.KEYCODE_DPAD_UP -> {
-                    browserWebView.scrollBy(0, -180)
-                    return true
-                }
-                KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    browserWebView.scrollBy(0, 180)
-                    return true
-                }
-                KeyEvent.KEYCODE_BUTTON_B,
-                KeyEvent.KEYCODE_BUTTON_START -> {
-                    closeVrBrowser()
-                    return true
-                }
-            }
-            return super.onKeyDown(keyCode, event)
-        }
-
-        val action = when (keyCode) {
-            KeyEvent.KEYCODE_DPAD_LEFT -> "LEFT"
-            KeyEvent.KEYCODE_DPAD_RIGHT -> "RIGHT"
-            KeyEvent.KEYCODE_DPAD_UP -> "UP"
-            KeyEvent.KEYCODE_DPAD_DOWN -> "DOWN"
-            KeyEvent.KEYCODE_DPAD_CENTER,
-            KeyEvent.KEYCODE_ENTER,
-            KeyEvent.KEYCODE_NUMPAD_ENTER,
-            KeyEvent.KEYCODE_BUTTON_A,
-            KeyEvent.KEYCODE_BUTTON_SELECT -> "OK"
-            KeyEvent.KEYCODE_BUTTON_B,
-            KeyEvent.KEYCODE_BUTTON_START,
-            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-            KeyEvent.KEYCODE_HEADSETHOOK -> "RECENTER"
-            KeyEvent.KEYCODE_BUTTON_L1,
-            KeyEvent.KEYCODE_PAGE_UP -> "PAGE_PREV"
-            KeyEvent.KEYCODE_BUTTON_R1,
-            KeyEvent.KEYCODE_PAGE_DOWN -> "PAGE_NEXT"
-            KeyEvent.KEYCODE_BUTTON_Y -> "TOGGLE_VR"
-            KeyEvent.KEYCODE_BUTTON_X -> "TOGGLE_PIN"
-            else -> null
-        }
-
-        if (action != null) {
-            webView.evaluateJavascript("window.onRemoteKey && window.onRemoteKey('$action');", null)
-            return true
-        }
-        return super.onKeyDown(keyCode, event)
+        return super.dispatchKeyEvent(event)
     }
 
     private fun queryDisplayName(uri: Uri): String? {
