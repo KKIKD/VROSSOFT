@@ -124,15 +124,15 @@ const reticleRings = document.querySelectorAll('.reticle-ring');
 // Initialize Engine
 const engine = new VREngine(canvas, { lite: IS_LITE });
 loadSettings();
-if (IS_LITE) {
-  document.title = 'VR Vision Lite';
-  document.querySelectorAll('.brand-badge').forEach((el) => {
-    if (el.textContent === 'VR') el.textContent = 'VR LITE';
-  });
+if (IS_PICO4) {
+  document.title = 'VR Vision (PICO 4)';
 }
 
 // State
-let gyroEnabled = true;
+let gyroEnabled = !IS_PICO4;
+if (!gyroEnabled && btnGyro) {
+  btnGyro.classList.remove('active');
+}
 let hasGyroData = false;
 let rawGyro = { yaw: 0, pitch: 0, roll: 0 };
 let yawOffset = 0;

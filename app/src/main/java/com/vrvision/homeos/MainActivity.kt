@@ -90,6 +90,12 @@ class MainActivity : AppCompatActivity() {
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var nativePickMode = false
 
+    private var pendingPickedUrl: String? = null
+    private var pendingPickedName: String? = null
+    private var currentVideoUri: Uri? = null
+    private var currentVideoName: String = "video.mp4"
+    private var videoVersion: Long = 0
+
     private val filePickerLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -106,16 +112,12 @@ class MainActivity : AppCompatActivity() {
                 } catch (_: Exception) {}
 
                 val name = queryDisplayName(uri) ?: "video.mp4"
-                videoServer.setCurrentUri(uri, name)
-                val streamUrl = videoServer.getStreamUrl()
-                val jsonName = JSONObject.quote(name)
-                val jsonUrl = JSONObject.quote(streamUrl)
-                runOnUiThread {
-                    playerWebView.evaluateJavascript(
-                        "window.onNativeVideoPicked && window.onNativeVideoPicked($jsonUrl, $jsonName);",
-                        null
-                    )
-                }
+                currentVideoUri = uri
+                currentVideoName = name
+                videoVersion++
+                pendingPickedUrl = "https://appassets.androidplatform.net/local-video?v=$videoVersion"
+                pendingPickedName = name
+                dispatchPendingPickedVideo()
             }
             return@registerForActivityResult
         }
@@ -233,6 +235,10 @@ class MainActivity : AppCompatActivity() {
                     view: WebView,
                     request: WebResourceRequest
                 ): WebResourceResponse? {
+                    val path = request.url?.path ?: ""
+                    if (path == "/local-video") {
+                        return handleLocalVideoRequest(request)
+                    }
                     return assetLoader.shouldInterceptRequest(request.url)
                 }
             }
@@ -477,6 +483,163 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            hideSystemUI()
+        }
+    }
+
+    private fun dispatchPendingPickedVideo() {
+        val url = pendingPickedUrl ?: return
+        val name = pendingPickedName ?: return
+        pendingPickedUrl = null
+        pendingPickedName = null
+        val jsonUrl = JSONObject.quote(url)
+        val jsonName = JSONObject.quote(name)
+        uiHandler.postDelayed({
+            if (isPlayerOpen) {
+                playerWebView.onResume()
+                playerWebView.evaluateJavascript(
+                    "window.onNativeVideoPicked && window.onNativeVideoPicked($jsonUrl, $jsonName);",
+                    null
+                )
+            }
+        }, 120)
+    }
+
+    private fun handleLocalVideoRequest(request: WebResourceRequest): WebResourceResponse? {
+        val uri = currentVideoUri ?: return null
+        val mime = guessVideoMime(currentVideoName)
+        val rangeHeader = request.requestHeaders?.entries
+            ?.firstOrNull { it.key.equals("Range", ignoreCase = true) }
+            ?.value
+
+        return try {
+            val afd = contentResolver.openAssetFileDescriptor(uri, "r")
+            if (afd == null) {
+                val stream = contentResolver.openInputStream(uri) ?: return null
+                val headers = mapOf(
+                    "Access-Control-Allow-Origin" to "*",
+                    "Accept-Ranges" to "bytes"
+                )
+                return WebResourceResponse(mime, null, 200, "OK", headers, stream)
+            }
+
+            val totalSize = afd.length.let { len ->
+                if (len > 0) len else afd.parcelFileDescriptor.statSize
+            }
+
+            if (totalSize <= 0) {
+                val fis = FileInputStream(afd.fileDescriptor)
+                val headers = mapOf("Access-Control-Allow-Origin" to "*")
+                return WebResourceResponse(mime, null, 200, "OK", headers, object : java.io.InputStream() {
+                    override fun read(): Int = fis.read()
+                    override fun read(b: ByteArray, off: Int, len: Int): Int = fis.read(b, off, len)
+                    override fun close() {
+                        try { fis.close() } catch (_: Exception) {}
+                        try { afd.close() } catch (_: Exception) {}
+                    }
+                })
+            }
+
+            var start = 0L
+            var end = totalSize - 1
+            var isPartial = false
+
+            if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+                isPartial = true
+                val spec = rangeHeader.removePrefix("bytes=").split(",")[0].trim().split("-")
+                val startStr = spec.getOrNull(0)?.trim() ?: ""
+                val endStr = spec.getOrNull(1)?.trim() ?: ""
+                if (startStr.isEmpty() && endStr.isNotEmpty()) {
+                    val suffix = endStr.toLongOrNull() ?: 0L
+                    start = maxOf(0L, totalSize - suffix)
+                    end = totalSize - 1
+                } else {
+                    start = startStr.toLongOrNull() ?: 0L
+                    val reqEnd = endStr.toLongOrNull()
+                    if (reqEnd != null && reqEnd < totalSize) {
+                        end = reqEnd
+                    }
+                }
+            }
+
+            if (start > end || start >= totalSize) {
+                afd.close()
+                return WebResourceResponse(
+                    mime,
+                    null,
+                    416,
+                    "Range Not Satisfiable",
+                    mapOf("Content-Range" to "bytes */$totalSize"),
+                    null
+                )
+            }
+
+            val contentLength = end - start + 1
+            val fis = FileInputStream(afd.fileDescriptor)
+            val targetPos = maxOf(0L, afd.startOffset) + start
+            try {
+                fis.channel.position(targetPos)
+            } catch (_: Exception) {
+                var toSkip = targetPos
+                while (toSkip > 0) {
+                    val skipped = fis.skip(toSkip)
+                    if (skipped <= 0) break
+                    toSkip -= skipped
+                }
+            }
+
+            val boundedStream = object : java.io.InputStream() {
+                private var remaining = contentLength
+                override fun read(): Int {
+                    if (remaining <= 0) return -1
+                    val r = fis.read()
+                    if (r >= 0) remaining--
+                    return r
+                }
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    if (remaining <= 0) return -1
+                    val toRead = minOf(len.toLong(), remaining).toInt()
+                    val r = fis.read(b, off, toRead)
+                    if (r > 0) remaining -= r
+                    return r
+                }
+                override fun close() {
+                    try { fis.close() } catch (_: Exception) {}
+                    try { afd.close() } catch (_: Exception) {}
+                }
+            }
+
+            val headers = mutableMapOf(
+                "Access-Control-Allow-Origin" to "*",
+                "Accept-Ranges" to "bytes",
+                "Content-Length" to contentLength.toString()
+            )
+            if (isPartial) {
+                headers["Content-Range"] = "bytes $start-$end/$totalSize"
+            }
+            val status = if (isPartial) 206 else 200
+            val reason = if (isPartial) "Partial Content" else "OK"
+            WebResourceResponse(mime, null, status, reason, headers, boundedStream)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun guessVideoMime(name: String): String {
+        val lower = name.lowercase()
+        return when {
+            lower.endsWith(".mp4") || lower.endsWith(".m4v") -> "video/mp4"
+            lower.endsWith(".webm") -> "video/webm"
+            lower.endsWith(".mkv") -> "video/x-matroska"
+            lower.endsWith(".mov") -> "video/quicktime"
+            lower.endsWith(".avi") -> "video/x-msvideo"
+            else -> "video/mp4"
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         hideSystemUI()
@@ -487,6 +650,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (isPlayerOpen) {
             playerWebView.onResume()
+            dispatchPendingPickedVideo()
         }
     }
 
