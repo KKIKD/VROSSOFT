@@ -422,28 +422,48 @@ function pollGamepad(now) {
 }
 
 // ---------- Gyroscope & Parallax ----------
+let hasGyroInit = false;
 let rawGyro = { yaw: 0, pitch: 0 };
 let yawOffset = 0;
 let pitchOffset = 0;
 let smoothOri = { yaw: 0, pitch: 0 };
 
-window.addEventListener('deviceorientation', (e) => {
-  if (e.alpha === null || e.beta === null || e.gamma === null) return;
-  const d2r = Math.PI / 180;
-  const a = e.alpha * d2r, b = e.beta * d2r, g = e.gamma * d2r;
-  const ca = Math.cos(a), sa = Math.sin(a);
-  const cb = Math.cos(b), sb = Math.sin(b);
-  const cg = Math.cos(g), sg = Math.sin(g);
-  const m13 = ca * sg + sa * sb * cg;
-  const m23 = sa * sg - ca * sb * cg;
-  const m33 = cb * cg;
-  rawGyro.yaw = -Math.atan2(-m13, -m23);
-  rawGyro.pitch = Math.asin(Math.max(-1, Math.min(1, -m33)));
-}, true);
+function normalizeAngle(a) {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+if (!IS_PICO4) {
+  window.addEventListener('deviceorientation', (e) => {
+    if (e.alpha === null || e.beta === null || e.gamma === null) return;
+    const d2r = Math.PI / 180;
+    const a = e.alpha * d2r, b = e.beta * d2r, g = e.gamma * d2r;
+    const ca = Math.cos(a), sa = Math.sin(a);
+    const cb = Math.cos(b), sb = Math.sin(b);
+    const cg = Math.cos(g), sg = Math.sin(g);
+    const m13 = ca * sg + sa * sb * cg;
+    const m23 = sa * sg - ca * sb * cg;
+    const m33 = cb * cg;
+    rawGyro.yaw = -Math.atan2(-m13, -m23);
+    rawGyro.pitch = Math.asin(Math.max(-1, Math.min(1, -m33)));
+
+    if (!hasGyroInit) {
+      hasGyroInit = true;
+      yawOffset = -rawGyro.yaw;
+      pitchOffset = -rawGyro.pitch;
+    }
+  }, true);
+}
 
 function recenter() {
-  yawOffset = -rawGyro.yaw;
-  pitchOffset = -rawGyro.pitch;
+  if (IS_PICO4) {
+    smoothOri.yaw = 0;
+    smoothOri.pitch = 0;
+  } else {
+    yawOffset = -rawGyro.yaw;
+    pitchOffset = -rawGyro.pitch;
+  }
   showToast('正面をリセットしました');
 }
 
@@ -497,17 +517,22 @@ renderBoards();
 setInterval(renderBoards, 15000); // Update clock & battery every 15s
 
 function loop(now) {
-  const ty = rawGyro.yaw + yawOffset;
-  const tp = Math.max(-0.8, Math.min(0.8, rawGyro.pitch + pitchOffset));
-  smoothOri.yaw += (ty - smoothOri.yaw) * 0.25;
-  smoothOri.pitch += (tp - smoothOri.pitch) * 0.25;
+  if (!IS_PICO4 && hasGyroInit) {
+    const ty = normalizeAngle(rawGyro.yaw + yawOffset);
+    const tp = Math.max(-0.8, Math.min(0.8, rawGyro.pitch + pitchOffset));
+    smoothOri.yaw = normalizeAngle(smoothOri.yaw + normalizeAngle(ty - smoothOri.yaw) * 0.25);
+    smoothOri.pitch += (tp - smoothOri.pitch) * 0.25;
+  } else {
+    smoothOri.yaw = 0;
+    smoothOri.pitch = 0;
+  }
 
   bg.orientation.yaw = smoothOri.yaw;
   bg.orientation.pitch = smoothOri.pitch;
   bg.render(now * 0.001);
 
-  const px = Math.max(-60, Math.min(60, -smoothOri.yaw * 75));
-  const py = Math.max(-45, Math.min(45, smoothOri.pitch * 75));
+  const px = IS_PICO4 ? 0 : Math.max(-36, Math.min(36, -smoothOri.yaw * 45));
+  const py = IS_PICO4 ? 0 : Math.max(-28, Math.min(28, smoothOri.pitch * 45));
   const ipd = settings.vrMode ? settings.ipdPx : 0;
   boardLeft.style.transform = `translate(${(px - ipd).toFixed(1)}px, ${py.toFixed(1)}px) scale(${settings.scale})`;
   boardRight.style.transform = `translate(${(px + ipd).toFixed(1)}px, ${py.toFixed(1)}px) scale(${settings.scale})`;
