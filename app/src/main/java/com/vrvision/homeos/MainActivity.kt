@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
@@ -13,6 +14,11 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -76,10 +82,49 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootLayout: FrameLayout
     private lateinit var webView: WebView
     private lateinit var browserOverlay: LinearLayout
+    private lateinit var leftBrowserWindow: LinearLayout
     private lateinit var browserWebView: WebView
     private lateinit var mirrorImageView: ImageView
     private lateinit var playerWebView: WebView
     private lateinit var videoServer: LocalVideoServer
+
+    private var sensorManager: SensorManager? = null
+    private var rotSensor: Sensor? = null
+    private var browserGyroInit = false
+    private var browserBaseYaw = 0f
+    private var browserBasePitch = 0f
+    private var browserScalePresets = floatArrayOf(0.58f, 0.70f, 0.84f)
+    private var browserScaleIdx = 1
+
+    private val browserSensorListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            if (!isBrowserOpen || BuildConfig.FLAVOR == "pico4") return
+            val rotMat = FloatArray(9)
+            SensorManager.getRotationMatrixFromVector(rotMat, event.values)
+            val orient = FloatArray(3)
+            SensorManager.getOrientation(rotMat, orient)
+            val yaw = orient[0]
+            val pitch = orient[1]
+            if (!browserGyroInit) {
+                browserGyroInit = true
+                browserBaseYaw = yaw
+                browserBasePitch = pitch
+            }
+            var dy = yaw - browserBaseYaw
+            while (dy > Math.PI) dy -= (Math.PI * 2).toFloat()
+            while (dy < -Math.PI) dy += (Math.PI * 2).toFloat()
+            val dp = pitch - browserBasePitch
+
+            val tx = (-dy * 260f).coerceIn(-120f, 120f)
+            val ty = (dp * 220f).coerceIn(-90f, 90f)
+            leftBrowserWindow.translationX = tx
+            leftBrowserWindow.translationY = ty
+            mirrorImageView.translationX = tx
+            mirrorImageView.translationY = ty
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
 
     private var mirrorBitmap: Bitmap? = null
     private var isBrowserOpen = false
@@ -150,6 +195,10 @@ class MainActivity : AppCompatActivity() {
 
         videoServer = LocalVideoServer()
         videoServer.start()
+
+        sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        rotSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+            ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
 
         rootLayout = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#05070d"))
@@ -309,9 +358,11 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun setupBrowserOverlay() {
+        val isPico4 = BuildConfig.FLAVOR == "pico4"
+
         browserOverlay = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.BLACK)
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.parseColor("#05070d"))
             visibility = View.GONE
         }
 
@@ -319,44 +370,41 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.parseColor("#0f172a"))
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(16, 6, 16, 6)
+            setPadding(10, 4, 10, 4)
         }
 
         fun makeBarBtn(label: String, onClick: () -> Unit): Button {
             return Button(this).apply {
                 text = label
-                textSize = 11f
+                textSize = if (isPico4) 11f else 9.5f
                 setTextColor(Color.WHITE)
                 setBackgroundColor(Color.parseColor("#1e293b"))
-                setPadding(18, 4, 18, 4)
+                setPadding(if (isPico4) 18 else 10, 2, if (isPico4) 18 else 10, 2)
+                minHeight = 0
+                minimumHeight = 0
+                minWidth = 0
+                minimumWidth = 0
                 setOnClickListener { onClick() }
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 0, 10, 0) }
+                ).apply { setMargins(0, 0, 6, 0) }
             }
         }
 
-        topBar.addView(makeBarBtn("🏠 VRホーム") { closeVrBrowser() })
-        topBar.addView(makeBarBtn("◀ 戻る") {
+        topBar.addView(makeBarBtn("🏠 ホーム") { closeVrBrowser() })
+        topBar.addView(makeBarBtn("◀") {
             if (browserWebView.canGoBack()) browserWebView.goBack() else closeVrBrowser()
         })
         topBar.addView(makeBarBtn("🔄") { browserWebView.reload() })
-        topBar.addView(makeBarBtn("DMM.co.jp") { browserWebView.loadUrl("https://www.dmm.co.jp/") })
-        topBar.addView(makeBarBtn("DMM.com") { browserWebView.loadUrl("https://www.dmm.com/") })
-        topBar.addView(makeBarBtn("URL入力") { showUrlDialog() })
-
-        browserOverlay.addView(
-            topBar,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        )
-
-        val splitRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(Color.BLACK)
+        topBar.addView(makeBarBtn("DMM") { browserWebView.loadUrl("https://www.dmm.co.jp/") })
+        topBar.addView(makeBarBtn("URL") { showUrlDialog() })
+        if (!isPico4) {
+            topBar.addView(makeBarBtn("🎯 正面") { browserGyroInit = false })
+            topBar.addView(makeBarBtn("🔍") {
+                browserScaleIdx = (browserScaleIdx + 1) % browserScalePresets.size
+                applyBrowserWindowScale()
+            })
         }
 
         browserWebView = WebView(this).apply {
@@ -384,33 +432,80 @@ class MainActivity : AppCompatActivity() {
             webChromeClient = WebChromeClient()
         }
 
+        leftBrowserWindow = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            if (!isPico4) {
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#0b1120"))
+                    setStroke(3, Color.parseColor("#38bdf8"))
+                    cornerRadius = 18f
+                }
+                setPadding(4, 4, 4, 4)
+            } else {
+                setBackgroundColor(Color.BLACK)
+            }
+        }
+
+        leftBrowserWindow.addView(
+            topBar,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        leftBrowserWindow.addView(
+            browserWebView,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+
         mirrorImageView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_XY
             setBackgroundColor(Color.BLACK)
         }
 
-        val isPico4 = BuildConfig.FLAVOR == "pico4"
         if (isPico4) {
-            mirrorImageView.visibility = View.GONE
+            browserOverlay.addView(
+                leftBrowserWindow,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+        } else {
+            val leftEyePane = FrameLayout(this).apply {
+                setBackgroundColor(Color.parseColor("#05070d"))
+            }
+            val rightEyePane = FrameLayout(this).apply {
+                setBackgroundColor(Color.parseColor("#05070d"))
+            }
+
+            leftEyePane.addView(
+                leftBrowserWindow,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER
+                )
+            )
+            rightEyePane.addView(
+                mirrorImageView,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER
+                )
+            )
+
+            browserOverlay.addView(
+                leftEyePane,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            )
+            browserOverlay.addView(
+                rightEyePane,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            )
+            applyBrowserWindowScale()
         }
-
-        splitRow.addView(
-            browserWebView,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                setMargins(0, 0, if (isPico4) 0 else 2, 0)
-            }
-        )
-        splitRow.addView(
-            mirrorImageView,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                setMargins(2, 0, 0, 0)
-            }
-        )
-
-        browserOverlay.addView(
-            splitRow,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-        )
 
         rootLayout.addView(
             browserOverlay,
@@ -419,6 +514,14 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
+    }
+
+    private fun applyBrowserWindowScale() {
+        val s = browserScalePresets[browserScaleIdx]
+        leftBrowserWindow.scaleX = s
+        leftBrowserWindow.scaleY = s
+        mirrorImageView.scaleX = s
+        mirrorImageView.scaleY = s
     }
 
     private fun showUrlDialog() {
@@ -447,6 +550,10 @@ class MainActivity : AppCompatActivity() {
             browserWebView.onResume()
             browserWebView.loadUrl(url)
             if (BuildConfig.FLAVOR != "pico4") {
+                browserGyroInit = false
+                rotSensor?.let {
+                    sensorManager?.registerListener(browserSensorListener, it, SensorManager.SENSOR_DELAY_GAME)
+                }
                 uiHandler.removeCallbacks(mirrorRunnable)
                 uiHandler.postDelayed(mirrorRunnable, 120)
             }
@@ -456,6 +563,7 @@ class MainActivity : AppCompatActivity() {
     private fun closeVrBrowser() {
         runOnUiThread {
             isBrowserOpen = false
+            sensorManager?.unregisterListener(browserSensorListener)
             uiHandler.removeCallbacks(mirrorRunnable)
             browserOverlay.visibility = View.GONE
             browserWebView.onPause()
@@ -463,8 +571,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateBrowserMirror() {
-        val w = browserWebView.width
-        val h = browserWebView.height
+        val w = leftBrowserWindow.width
+        val h = leftBrowserWindow.height
         if (w <= 0 || h <= 0) return
 
         val bmp = mirrorBitmap?.takeIf { it.width == w && it.height == h }
@@ -472,7 +580,7 @@ class MainActivity : AppCompatActivity() {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val loc = IntArray(2)
-            browserWebView.getLocationInWindow(loc)
+            leftBrowserWindow.getLocationInWindow(loc)
             val rect = Rect(loc[0], loc[1], loc[0] + w, loc[1] + h)
             try {
                 PixelCopy.request(window, rect, bmp, { result ->
@@ -485,7 +593,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             try {
                 val c = Canvas(bmp)
-                browserWebView.draw(c)
+                leftBrowserWindow.draw(c)
                 mirrorImageView.setImageBitmap(bmp)
             } catch (_: Exception) {}
         }
@@ -654,7 +762,12 @@ class MainActivity : AppCompatActivity() {
         cachedAppsJson = null
         if (isBrowserOpen) {
             browserWebView.onResume()
-            uiHandler.post(mirrorRunnable)
+            if (BuildConfig.FLAVOR != "pico4") {
+                rotSensor?.let {
+                    sensorManager?.registerListener(browserSensorListener, it, SensorManager.SENSOR_DELAY_GAME)
+                }
+                uiHandler.post(mirrorRunnable)
+            }
         }
         if (isPlayerOpen) {
             playerWebView.onResume()
@@ -664,6 +777,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        sensorManager?.unregisterListener(browserSensorListener)
         uiHandler.removeCallbacks(mirrorRunnable)
         if (isBrowserOpen) browserWebView.onPause()
         if (isPlayerOpen) playerWebView.onPause()
